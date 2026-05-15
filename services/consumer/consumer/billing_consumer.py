@@ -198,17 +198,54 @@ class MobileUsageConsumer:
                     if msg.error().code() == KafkaError._PARTITION_EOF:
                         logger.debug(f"Reached end of partition: {msg.partition()}")
                     else:
+def start(self):
+    """Start consuming messages from Kafka topic."""
+    logger.info(f"Subscribed to topic: {self.topic}")
+    logger.info("Consumer started. Waiting for messages...")
+    
+    max_retries = 5
+    retry_count = 0
+    retry_delay = 2  # seconds
+    
+    try:
+        while self.running:
+            msg = self.consumer.poll(timeout=1.0)
+            
+            if msg is None:
+                continue
+            
+            if msg.error():
+                if msg.error().code() == KafkaError._PARTITION_EOF:
+                    logger.debug(f"Reached end of partition {msg.partition()}")
+                elif msg.error().code() == KafkaError.UNKNOWN_TOPIC_OR_PART:
+                    retry_count += 1
+                    if retry_count <= max_retries:
+                        logger.warning(
+                            f"Topic '{self.topic}' not available (attempt {retry_count}/{max_retries}). "
+                            f"Retrying in {retry_delay} seconds..."
+                        )
+                        time.sleep(retry_delay)
+                        retry_delay *= 2  # Exponential backoff
+                        continue
+                    else:
+                        logger.error(
+                            f"Topic '{self.topic}' not found after {max_retries} attempts. "
+                            "Please ensure the topic exists on the Kafka broker."
+                        )
                         raise KafkaException(msg.error())
                 else:
-                    self.process_message(msg)
-                    
-        except KeyboardInterrupt:
-            logger.info("Interrupted by user")
-        finally:
-            self.stop()
+                    raise KafkaException(msg.error())
+            else:
+                retry_count = 0  # Reset retry count on successful message
+                retry_delay = 2  # Reset delay
+                self._process_message(msg)
     
-    def stop(self):
-        """Stop the consumer gracefully."""
+    except KeyboardInterrupt:
+        logger.info("Stopping consumer...")
+    finally:
+        self._print_final_report()
+        self.consumer.close()
+        logger.info("Consumer stopped")
         logger.info("Stopping consumer...")
         self.running = False
         
